@@ -65,7 +65,19 @@ gh release create v1.0.0 dist/*-1.0.0.zip --repo 0ddlyoko/vocaboom-language-pack
   --notes "fr_fr small et en_us small. Modèles Vosk (Alpha Cephei), Apache-2.0 : voir LICENSES/ dans chaque ZIP."
 ```
 
-**Ensuite** : d'abord la release, puis le manifest (les ZIP doivent exister avant que le catalogue les annonce) :
+Pour la v1.0.0, publier les ZIP construits en local : ce sont exactement ceux que le catalogue de secours du mod attend.
+
+**Ensuite, avec GitHub Actions** (rien à installer) : onglet *Actions* → *Add or rebuild a pack* → *Run workflow*,
+ou en ligne de commande :
+
+```bash
+gh workflow run add-pack.yml --repo 0ddlyoko/vocaboom-language-packs -f language=de -f variant=small -f release=v1.1.0
+```
+
+Le workflow construit le ZIP depuis le modèle Vosk officiel, rejoue `check`, l'ajoute à la release (créée si besoin ;
+il refuse d'écraser un ZIP déjà publié), puis commite `manifest.json`. Le workflow *Check* tourne à chaque push.
+
+**Ensuite, à la main** : d'abord la release, puis le manifest (les ZIP doivent exister avant que le catalogue les annonce) :
 
 ```bash
 python tools/packs.py check
