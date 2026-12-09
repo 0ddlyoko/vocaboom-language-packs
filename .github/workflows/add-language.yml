@@ -1,0 +1,81 @@
+name: Add a language
+
+# A push made with the workflow token never starts other workflows, so this run calls Release itself.
+on:
+  workflow_dispatch:
+    inputs:
+      language:
+        description: "Langue"
+        type: choice
+        options:
+          - "fr · Français"
+          - "en-us · English (US)"
+          - "en-gb · English (UK)"
+          - "de · Deutsch"
+          - "es · Español"
+          - "it · Italiano"
+          - "pt · Português (Brasil)"
+          - "ru · Русский"
+          - "nl · Nederlands"
+          - "cn · 简体中文"
+          - "ja · 日本語"
+          - "ko · 한국어"
+          - "pl · Polski"
+          - "ua · Українська"
+          - "tr · Türkçe"
+          - "ca · Català"
+          - "cs · Čeština"
+          - "sv · Svenska"
+          - "vn · Tiếng Việt"
+      variant:
+        description: "Variante (small : ~40 Mo, normal : 1 à 2 Go, plus précis)"
+        type: choice
+        options: [small, normal]
+        default: small
+      other:
+        description: "Autre code langue Vosk (remplace la liste, ex. fa, hi, eo)"
+        required: false
+      locale:
+        description: "Locale Minecraft pour un autre code (ex. fa_ir)"
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  add:
+    runs-on: ubuntu-latest
+    env:
+      LANGUAGE: ${{ inputs.language }}
+      OTHER: ${{ inputs.other }}
+      VARIANT: ${{ inputs.variant }}
+      LOCALE: ${{ inputs.locale }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Add the language to packs.json
+        run: |
+          code="${OTHER:-${LANGUAGE%% ·*}}"
+          echo "CODE=$code" >> "$GITHUB_ENV"
+          python tools/packs.py want "$code" --variant "$VARIANT" ${LOCALE:+--locale "$LOCALE"}
+
+      - name: Commit packs.json
+        run: |
+          if git diff --quiet packs.json; then
+            echo "Déjà dans packs.json : la release ne reconstruira que si le modèle a changé."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Add $CODE $VARIANT language pack" packs.json
+          git pull --rebase origin main
+          git push origin HEAD:main
+
+  release:
+    needs: add
+    uses: ./.github/workflows/release.yml

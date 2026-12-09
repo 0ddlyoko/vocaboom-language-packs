@@ -23,7 +23,19 @@ Le dictionnaire est volontairement vide : les listes de mots sont dans le mod.
 
 ## Ajouter une langue
 
-Ajouter une ligne dans `packs.json`, commiter, pousser sur `main`. C'est tout.
+**Depuis GitHub, sans rien installer** : onglet *Actions* → *Add a language* → *Run workflow*, choisir la langue et la
+variante (`small` ou `normal`), valider. Ou en ligne de commande :
+
+```bash
+gh workflow run add-language.yml --repo 0ddlyoko/vocaboom-language-packs -f language="de · Deutsch" -f variant=small
+```
+
+L'action vérifie que Vosk propose un modèle Apache-2.0 pour cette langue, commite `packs.json` sur `main`, puis lance
+elle-même le workflow *Release* (un commit fait par une action ne relance pas les autres workflows). Pour une langue
+absente de la liste : champ « Autre code langue Vosk » (+ « Locale Minecraft »). En local, même chose avec
+`python tools/packs.py want de --variant small`.
+
+**À la main** : ajouter une ligne dans `packs.json`, commiter, pousser sur `main`.
 
 ```json
 [

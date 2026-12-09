@@ -346,6 +346,28 @@ def upsert(manifest, pack, entry):
     language["variants"] = [item for item in language["variants"] if item["id"] != pack["variant"]] + [entry]
 
 
+def with_wanted(packs, wanted):
+    """packs.json content with [wanted] added, replacing any entry of the same language and variant."""
+    same = [(p.get("lang"), p.get("variant")) == (wanted["lang"], wanted["variant"]) for p in packs]
+    return [wanted if hit else p for p, hit in zip(packs, same)] if any(same) else packs + [wanted]
+
+
+def save_packs(packs):
+    PACKS.write_text("[\n" + ",\n".join("  " + json.dumps(p, ensure_ascii=False) for p in packs) + "\n]\n", encoding="utf-8")
+
+
+def cmd_want(args):
+    """Add one pack to packs.json once Vosk is known to offer an Apache-2.0 model for it (nothing is built here)."""
+    wanted = {"lang": args.lang, "variant": args.variant, **({"locale": args.locale} if args.locale else {})}
+    with fetch(MODEL_LIST_URL) as response:
+        pack = resolve(json.load(response), wanted)
+    license_name = model_license(pack["model"]["name"])
+    if license_name != "Apache 2.0":
+        sys.exit(f"{pack['model']['name']} : licence « {license_name} » et non Apache 2.0 ({MODELS_PAGE_URL}), pack refusé.")
+    save_packs(with_wanted(json.loads(PACKS.read_text(encoding="utf-8")), wanted))
+    print(f"packs.json : {pack['locale']} {args.variant} <- {pack['model']['name']}")
+
+
 def cmd_release(_args):
     """Build the packs of packs.json that are new, changed or missing online under the next tag; sync manifest.json.
 
@@ -422,6 +444,9 @@ def cmd_check(_args):
 
 def cmd_self_test(_args):
     """Offline checks of model picking, path rules, deterministic packing, the client checks and the release plan."""
+    assert with_wanted([{"lang": "fr", "variant": "small"}], {"lang": "de", "variant": "small"})[-1]["lang"] == "de"
+    assert with_wanted([{"lang": "fr", "variant": "small", "model": "x"}, {"lang": "de", "variant": "small"}],
+                       {"lang": "fr", "variant": "small"}) == [{"lang": "fr", "variant": "small"}, {"lang": "de", "variant": "small"}]
     assert all(map(unsafe, ["", " ", "/x", "../x", "a/../b", "C:/x", "a\\..\\b"])) and not unsafe("model/am/final.mdl")
     models = [{"lang": "fr", "type": "small", "obsolete": "false", "size": 1, "version": "0.22", "name": "new"},
               {"lang": "fr", "type": "small", "obsolete": "false", "size": 1, "version": "0.3", "name": "old"},
@@ -484,6 +509,11 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("release", help="construit les packs de packs.json nouveaux ou changés sous le tag suivant "
                                         "et met à jour manifest.json").set_defaults(run=cmd_release)
+    want = commands.add_parser("want", help="ajoute une langue à packs.json après avoir vérifié son modèle Vosk")
+    want.add_argument("lang", help="code langue Vosk : fr, en-us, de, es, cn, ua…")
+    want.add_argument("--variant", choices=VOSK_TYPES, default="small")
+    want.add_argument("--locale", help="locale Minecraft (xx_yy) si la table intégrée ne connaît pas la langue")
+    want.set_defaults(run=cmd_want)
     commands.add_parser("check", help="rejoue les contrôles du mod sur manifest.json et dist/*.zip").set_defaults(
         run=cmd_check)
     commands.add_parser("self-test", help="tests hors ligne de l'outil").set_defaults(run=cmd_self_test)
