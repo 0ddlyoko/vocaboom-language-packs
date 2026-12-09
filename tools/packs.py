@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build Vocaboom language packs from official Vosk models and keep manifest.json in sync.
 
-  python tools/packs.py add fr --variant small [--locale fr_fr] [--model NAME] [--release v1.0.0]
+  python tools/packs.py release
   python tools/packs.py check
   python tools/packs.py self-test
 
@@ -10,21 +10,24 @@ The checks mirror LanguagePackManager.kt (parseCatalog, addParsedPack, install, 
 import argparse
 import hashlib
 import json
+import os
 import re
+import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
 from urllib.parse import urlparse
 
-RELEASE = "v1.0.0"
 REPO = "0ddlyoko/vocaboom-language-packs"
 MODEL_LIST_URL = "https://alphacephei.com/vosk/models/model-list.json"
 MODELS_PAGE_URL = "https://alphacephei.com/vosk/models"
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "manifest.json"
+PACKS = ROOT / "packs.json"
 DIST = ROOT / "dist"
 CACHE = ROOT / "cache"
 APACHE_LICENSE = Path(__file__).resolve().parent / "Apache-2.0.txt"
@@ -86,8 +89,20 @@ Model list: https://alphacephei.com/vosk/models
 """
 
 
-def fetch(url):
-    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "vocaboom-packs"}), timeout=60)
+def fetch(url, method="GET"):
+    request = urllib.request.Request(url, headers={"User-Agent": "vocaboom-packs"}, method=method)
+    return urllib.request.urlopen(request, timeout=60)
+
+
+def published(url):
+    """True when url answers 200 to a HEAD (redirects followed), False on 404; any other failure is raised."""
+    try:
+        with fetch(url, "HEAD") as response:
+            return response.status == 200
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        return False
 
 
 def file_hash(path, algorithm):
@@ -105,7 +120,7 @@ def unsafe(name):
 
 
 def pick_model(models, lang, variant, name=None):
-    """Return the exact --model, or the newest non-obsolete model of that language and type that fits under 2 GiB.
+    """Return the exact model name, or the newest non-obsolete model of that language and type that fits under 2 GiB.
 
     Versions are compared numerically ("0.22" > "0.3"), hence the int tuple key.
     """
@@ -192,6 +207,7 @@ def check_manifest(manifest):
 
     The client silently drops a variant with a bad id/size/hash/url and rejects the whole catalogue when a
     required key is missing: both are errors here. Ids must already be in canonical (lower-case) form.
+    An empty catalogue is allowed: the client then shows it as offline, which is right before the first release.
     """
     packs, errors, seen = {}, [], set()
     if manifest.get("schema_version") != 2 or not isinstance(manifest.get("languages"), list):
@@ -230,8 +246,6 @@ def check_manifest(manifest):
             if not problems:
                 packs[url.rsplit("/", 1)[-1]] = {"id": locale, "variant": variant["id"], "version": variant["version"],
                                                   "archive_size": size, "sha256": variant["sha256"]}
-    if not packs and not errors:
-        errors.append("manifest : catalogue vide")
     return packs, errors
 
 
@@ -282,58 +296,109 @@ def save_manifest(manifest):
     MANIFEST.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def cmd_add(args):
-    """Build the pack of one Vosk language/variant, then upsert its manifest entry if every check passes."""
-    release = re.fullmatch(r"v(\d+\.\d+\.\d+)", args.release)
-    if not release:
-        sys.exit(f"--release {args.release} : format vX.Y.Z attendu.")
-    version = release.group(1)
-    with fetch(MODEL_LIST_URL) as response:
-        model = pick_model(json.load(response), args.lang, args.variant, args.model)
-    locale, english, native = LANGUAGES.get(args.lang, (None, model["lang_text"], model["lang_text"]))
-    locale = args.locale or locale
+def resolve(models, wanted):
+    """Turn one packs.json entry into the pack to build: its Vosk model (pick_model rules), locale and names."""
+    if not isinstance(wanted, dict) or not isinstance(wanted.get("lang"), str) or wanted.get("variant") not in VOSK_TYPES:
+        sys.exit(f"packs.json : {wanted} invalide, attendu {{\"lang\": \"fr\", \"variant\": \"small\" ou \"normal\"}}.")
+    model = pick_model(models, wanted["lang"], wanted["variant"], wanted.get("model"))
+    locale, english, native = LANGUAGES.get(wanted["lang"], (None, model["lang_text"], model["lang_text"]))
+    locale = wanted.get("locale") or locale
     if not locale or not LOCALE_RE.fullmatch(locale):
-        sys.exit(f"Locale Minecraft inconnue pour {args.lang} : passe --locale xx_yy.")
-    license_name = model_license(model["name"])
-    if license_name != "Apache 2.0":
-        sys.exit(f"{model['name']} : licence « {license_name} » et non Apache 2.0 ({MODELS_PAGE_URL}), pack refusé.")
-    print(f"{locale}/{args.variant} {version} <- {model['name']} ({license_name})")
-    path = build_pack(download(model), model, locale, args.variant, version, DIST)
-    description, hardware = TEXTS[("fr" if locale.startswith("fr_") else "en", args.variant)]
-    entry = {
-        "id": args.variant,
-        "name": args.variant.capitalize(),
-        "version": version,
-        "download_url": f"https://github.com/{REPO}/releases/download/{args.release}/{path.name}",
-        "archive_size": path.stat().st_size,
-        "sha256": file_hash(path, "sha256").upper(),
-        "description": description,
-        "hardware": hardware,
-        "recommended": args.variant == "small",
-        "model": model["name"],
-        "license": "Apache-2.0",
-    }
-    manifest = load_manifest()
-    language = next((item for item in manifest["languages"] if item["id"] == locale), None)
+        sys.exit(f"Locale Minecraft inconnue pour {wanted['lang']} : ajoute \"locale\": \"xx_yy\" dans packs.json.")
+    return {"locale": locale, "variant": wanted["variant"], "model": model, "language": english, "native_name": native}
+
+
+def next_version(manifest, tags):
+    """Highest X.Y.Z among the manifest versions and the vX.Y.Z tags, patch + 1; 1.0.0 when there is none.
+
+    Tags count so that the tag of a release whose packs were all removed from the manifest is never reused.
+    """
+    versions = [variant["version"] for language in manifest["languages"] for variant in language["variants"]]
+    versions += [tag[1:] for tag in tags if tag.startswith("v")]
+    found = [tuple(map(int, version.split("."))) for version in versions if re.fullmatch(r"\d+\.\d+\.\d+", version)]
+    if not found:
+        return "1.0.0"
+    major, minor, patch = max(found)
+    return f"{major}.{minor}.{patch + 1}"
+
+
+def prune_and_pick(manifest, packs, is_published):
+    """Drop the manifest entries packs.json no longer lists, then return the packs to (re)build.
+
+    A pack is skipped only when its entry comes from the same Vosk model and is_published(download_url),
+    so a pack whose release asset vanished is rebuilt.
+    """
+    wanted = {(pack["locale"], pack["variant"]) for pack in packs}
+    for language in manifest["languages"]:
+        language["variants"] = [item for item in language["variants"] if (language["id"], item["id"]) in wanted]
+    manifest["languages"] = [language for language in manifest["languages"] if language["variants"]]
+    entries = {(language["id"], item["id"]): item for language in manifest["languages"] for item in language["variants"]}
+    return [pack for pack in packs
+            if not (entry := entries.get((pack["locale"], pack["variant"])))
+            or entry.get("model") != pack["model"]["name"] or not is_published(entry["download_url"])]
+
+
+def upsert(manifest, pack, entry):
+    language = next((item for item in manifest["languages"] if item["id"] == pack["locale"]), None)
     if language is None:
-        language = {"id": locale, "language": english, "native_name": native, "variants": []}
+        language = {"id": pack["locale"], "language": pack["language"], "native_name": pack["native_name"], "variants": []}
         manifest["languages"].append(language)
-    old = next((item for item in language["variants"] if item["id"] == args.variant), None)
-    if old and old["download_url"] == entry["download_url"] and old["sha256"] != entry["sha256"]:
-        print(f"ATTENTION : {path.name} change de contenu à la même adresse. Si {args.release} est déjà publié, "
-              "change de --release.")
-    language["variants"] = [item for item in language["variants"] if item["id"] != args.variant] + [entry]
-    packs, errors = check_manifest(manifest)
-    errors += check_zip(packs[path.name], path) if path.name in packs else []
+    language["variants"] = [item for item in language["variants"] if item["id"] != pack["variant"]] + [entry]
+
+
+def cmd_release(_args):
+    """Build the packs of packs.json that are new, changed or missing online under the next tag; sync manifest.json.
+
+    Nothing is written to manifest.json or $GITHUB_OUTPUT when a check fails (zips already built stay in dist/).
+    """
+    manifest = load_manifest()
+    tags = subprocess.run(["git", "tag", "--list"], cwd=ROOT, capture_output=True, text=True).stdout.split()
+    version = next_version(manifest, tags)
+    tag = f"v{version}"
+    with fetch(MODEL_LIST_URL) as response:
+        models = json.load(response)
+    packs = [resolve(models, wanted) for wanted in json.loads(PACKS.read_text(encoding="utf-8"))]
+    if len({(pack["locale"], pack["variant"]) for pack in packs}) != len(packs):
+        sys.exit("packs.json : une même locale et variante apparaît deux fois.")
+    for pack in packs:
+        license_name = model_license(pack["model"]["name"])
+        if license_name != "Apache 2.0":
+            sys.exit(f"{pack['model']['name']} : licence « {license_name} » et non Apache 2.0 ({MODELS_PAGE_URL}), "
+                     "pack refusé.")
+    built = []
+    for pack in prune_and_pick(manifest, packs, published):
+        model, locale, variant = pack["model"], pack["locale"], pack["variant"]
+        print(f"{locale}/{variant} {version} <- {model['name']}")
+        path = build_pack(download(model), model, locale, variant, version, DIST)
+        description, hardware = TEXTS[("fr" if locale.startswith("fr_") else "en", variant)]
+        upsert(manifest, pack, {
+            "id": variant,
+            "name": variant.capitalize(),
+            "version": version,
+            "download_url": f"https://github.com/{REPO}/releases/download/{tag}/{path.name}",
+            "archive_size": path.stat().st_size,
+            "sha256": file_hash(path, "sha256").upper(),
+            "description": description,
+            "hardware": hardware,
+            "recommended": variant == "small",
+            "model": model["name"],
+            "license": "Apache-2.0",
+        })
+        built.append(path)
+    errors = check_all(manifest)
     if errors:
-        sys.exit("manifest.json non modifié :\n  " + "\n  ".join(errors))
+        sys.exit("manifest.json non modifié.")
     save_manifest(manifest)
-    print(json.dumps(entry, indent=2, ensure_ascii=False))
+    print(f"Tag : {tag}")
+    print("\n".join(f"Construit : {path}" for path in built) or "Aucun pack à construire.")
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            output.write(f"tag={tag}\nbuilt={'true' if built else 'false'}\n")
 
 
-def cmd_check(_args):
-    """Check manifest.json, then every zip of dist/ that it references; exit 1 on any error."""
-    packs, errors = check_manifest(load_manifest())
+def check_all(manifest):
+    """Check the manifest, then every zip of dist/ that it references; print and return the errors."""
+    packs, errors = check_manifest(manifest)
     for name, pack in packs.items():
         path = DIST / name
         if not path.exists():
@@ -348,11 +413,15 @@ def cmd_check(_args):
     for error in errors:
         print(f"  {error}")
     print(f"{len(packs)} pack(s) dans le manifest, {len(errors)} erreur(s).")
-    sys.exit(1 if errors else 0)
+    return errors
+
+
+def cmd_check(_args):
+    sys.exit(1 if check_all(load_manifest()) else 0)
 
 
 def cmd_self_test(_args):
-    """Offline checks of model picking, path rules, deterministic packing and the client checks."""
+    """Offline checks of model picking, path rules, deterministic packing, the client checks and the release plan."""
     assert all(map(unsafe, ["", " ", "/x", "../x", "a/../b", "C:/x", "a\\..\\b"])) and not unsafe("model/am/final.mdl")
     models = [{"lang": "fr", "type": "small", "obsolete": "false", "size": 1, "version": "0.22", "name": "new"},
               {"lang": "fr", "type": "small", "obsolete": "false", "size": 1, "version": "0.3", "name": "old"},
@@ -384,19 +453,37 @@ def cmd_self_test(_args):
         assert check_zip(dict(packs[path.name], version="2.0.0"), path)
         variant["download_url"] = variant["download_url"].replace("https", "http")
         assert check_manifest(manifest)[1]
+    assert check_manifest({"schema_version": 2, "languages": []}) == ({}, [])
+    assert next_version({"languages": []}, []) == "1.0.0"
+    manifest = {"languages": [
+        {"id": "fr_fr", "variants": [{"id": "small", "version": "1.0.9", "model": "fr", "download_url": "online"},
+                                     {"id": "normal", "version": "1.0.9", "model": "fr-big", "download_url": "online"}]},
+        {"id": "en_us", "variants": [{"id": "small", "version": "1.0.9", "model": "en-old", "download_url": "online"}]},
+        {"id": "es_es", "variants": [{"id": "small", "version": "1.0.10", "model": "es", "download_url": "gone"}]},
+        {"id": "de_de", "variants": [{"id": "small", "version": "1.0.2", "model": "de", "download_url": "online"}]}]}
+    assert next_version(manifest, ["v1.0.3", "latest", "vbeta"]) == "1.0.11"
+    assert next_version(manifest, ["v1.0.12"]) == "1.0.13"
+    packs = [{"locale": "fr_fr", "variant": "small", "model": {"name": "fr"}},
+             {"locale": "en_us", "variant": "small", "model": {"name": "en-new"}},
+             {"locale": "es_es", "variant": "small", "model": {"name": "es"}},
+             {"locale": "it_it", "variant": "small", "model": {"name": "it"}}]
+    to_build = prune_and_pick(manifest, packs, lambda url: url == "online")
+    assert [pack["locale"] for pack in to_build] == ["en_us", "es_es", "it_it"], to_build
+    assert [(language["id"], [item["id"] for item in language["variants"]]) for language in manifest["languages"]] == [
+        ("fr_fr", ["small"]), ("en_us", ["small"]), ("es_es", ["small"])], manifest
+    upsert(manifest, dict(packs[3], language="Italian", native_name="Italiano"), {"id": "small"})
+    upsert(manifest, packs[1], {"id": "small", "model": "en-new"})
+    assert [item["model"] for item in manifest["languages"][1]["variants"]] == ["en-new"]
+    assert manifest["languages"][-1] == {"id": "it_it", "language": "Italian", "native_name": "Italiano",
+                                         "variants": [{"id": "small"}]}
     print("self-test OK")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    add = commands.add_parser("add", help="construit un pack depuis un modèle Vosk et met à jour manifest.json")
-    add.add_argument("lang", help="code langue Vosk : fr, en-us, de, es, cn, ua…")
-    add.add_argument("--variant", choices=VOSK_TYPES, required=True)
-    add.add_argument("--locale", help="locale Minecraft (fr_fr, en_us…) si la table intégrée ne convient pas")
-    add.add_argument("--model", help="nom exact du modèle Vosk au lieu du plus récent")
-    add.add_argument("--release", default=RELEASE, help=f"tag de release GitHub (défaut {RELEASE})")
-    add.set_defaults(run=cmd_add)
+    commands.add_parser("release", help="construit les packs de packs.json nouveaux ou changés sous le tag suivant "
+                                        "et met à jour manifest.json").set_defaults(run=cmd_release)
     commands.add_parser("check", help="rejoue les contrôles du mod sur manifest.json et dist/*.zip").set_defaults(
         run=cmd_check)
     commands.add_parser("self-test", help="tests hors ligne de l'outil").set_defaults(run=cmd_self_test)

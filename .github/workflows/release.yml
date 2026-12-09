@@ -1,0 +1,66 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # Latest main with every tag: a queued run must see the manifest committed by the previous one.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v6
+        with:
+          path: cache
+          key: vosk-${{ hashFiles('packs.json') }}
+
+      - run: python tools/packs.py self-test
+
+      - name: Build new or changed packs and update manifest.json
+        id: release
+        run: python tools/packs.py release
+
+      - name: Publish the release
+        if: steps.release.outputs.built == 'true'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null; then
+            echo "::error::Le tag $TAG existe déjà."
+            exit 1
+          fi
+          gh release create "$TAG" dist/*.zip --target "$(git rev-parse HEAD)" \
+            --title "Language packs $TAG" \
+            --notes "Packs construits depuis packs.json. Modèles Vosk (Alpha Cephei), Apache-2.0 : voir LICENSES/ dans chaque ZIP."
+
+      - name: Commit manifest.json
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          BUILT: ${{ steps.release.outputs.built }}
+        run: |
+          if git diff --quiet manifest.json; then
+            exit 0
+          fi
+          if [ "$BUILT" = true ]; then message="Release $TAG"; else message="Remove packs from manifest.json"; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "$message [skip ci]" manifest.json
+          git pull --rebase origin main
+          git push origin HEAD:main
