@@ -2,6 +2,26 @@
   "schema_version": 2,
   "languages": [
     {
+      "id": "en_us",
+      "language": "English (United States)",
+      "native_name": "English (US)",
+      "variants": [
+        {
+          "id": "small",
+          "name": "Small",
+          "version": "1.0.1",
+          "download_url": "https://github.com/0ddlyoko/vocaboom-language-packs/releases/download/v1.0.1/vocaboom-en_us-small-1.0.1.zip",
+          "archive_size": 41187894,
+          "sha256": "CDD1ACAF691ED596F4CC116606189D6798BDD14C44E480CF3DEFEEB6E43BC49A",
+          "description": "Lightweight, approximate recognition, ideal for low-end PCs.",
+          "hardware": "≈300 MB of RAM · low-end PCs and Raspberry Pi",
+          "recommended": true,
+          "model": "vosk-model-small-en-us-0.15",
+          "license": "Apache-2.0"
+        }
+      ]
+    },
+    {
       "id": "fr_fr",
       "language": "French",
       "native_name": "Français",
