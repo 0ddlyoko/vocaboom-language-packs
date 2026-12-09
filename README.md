@@ -35,13 +35,13 @@ elle-même le workflow *Release* (un commit fait par une action ne relance pas l
 absente de la liste : champ « Autre code langue Vosk » (+ « Locale Minecraft »). En local, même chose avec
 `python tools/packs.py want de --variant small`.
 
-**À la main** : ajouter une ligne dans `packs.json`, commiter, pousser sur `main`.
+**À la main** : ajouter une ligne dans `packs.json`, commiter, pousser, puis lancer le workflow *Release*
+(onglet *Actions* → *Release* → *Run workflow*) : un push seul ne construit rien.
 
 ```json
 [
   {"lang": "fr", "variant": "small"},
-  {"lang": "en-us", "variant": "small"},
-  {"lang": "de", "variant": "small"}
+  {"lang": "de", "variant": "normal"}
 ]
 ```
 
@@ -55,10 +55,9 @@ absente de la liste : champ « Autre code langue Vosk » (+ « Locale Minecraft 
 - Un modèle dont la licence, sur la page des modèles Vosk, n'est pas « Apache 2.0 » est **refusé**.
 - Retirer une ligne retire le pack du catalogue (la release déjà publiée reste sur GitHub).
 
-## Ce qui se passe à chaque push sur `main`
+## Ce que fait le workflow *Release*
 
-Le workflow *Release* (`.github/workflows/release.yml`, aussi lançable à la main depuis l'onglet *Actions*)
-lance `python tools/packs.py release`, qui :
+Lancé par *Add a language* ou à la main (onglet *Actions*), il exécute `python tools/packs.py release`, qui :
 
 1. calcule la version suivante (voir plus bas) ;
 2. pour chaque ligne de `packs.json`, choisit le modèle Vosk et vérifie sa licence ;
@@ -70,9 +69,8 @@ lance `python tools/packs.py release`, qui :
 Si un pack a été construit, le workflow crée la release GitHub `vX.Y.Z` avec les ZIP, **puis** commite `manifest.json`
 (`[skip ci]`) : les ZIP existent toujours avant que le catalogue les annonce. Si rien n'a changé, il ne fait rien.
 Les ZIP et les SHA-256 du manifest viennent donc toujours du même run.
-Le workflow *Check* (`self-test` + `check`) tourne sur les pull requests.
-
-Le premier push construit `fr_fr` et `en_us` small en **v1.0.0**.
+Aucun workflow ne tourne au push : rien ne se passe tant qu'on ne lance pas une action.
+`packs.json` est vide au départ ; la première langue ajoutée part en **v1.0.0**.
 
 ## Numéro de version
 
