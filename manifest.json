@@ -1,0 +1,45 @@
+{
+  "schema_version": 2,
+  "languages": [
+    {
+      "id": "en_us",
+      "language": "English (United States)",
+      "native_name": "English (US)",
+      "variants": [
+        {
+          "id": "small",
+          "name": "Small",
+          "version": "1.0.0",
+          "download_url": "https://github.com/0ddlyoko/vocaboom-language-packs/releases/download/v1.0.0/vocaboom-en_us-small-1.0.0.zip",
+          "archive_size": 41187895,
+          "sha256": "8F9043F3F4C91B38AEAC78293B65E5F22CF19521212720604C7E565E6A72C825",
+          "description": "Lightweight, approximate recognition, ideal for low-end PCs.",
+          "hardware": "≈300 MB of RAM · low-end PCs and Raspberry Pi",
+          "recommended": true,
+          "model": "vosk-model-small-en-us-0.15",
+          "license": "Apache-2.0"
+        }
+      ]
+    },
+    {
+      "id": "fr_fr",
+      "language": "French",
+      "native_name": "Français",
+      "variants": [
+        {
+          "id": "small",
+          "name": "Small",
+          "version": "1.0.0",
+          "download_url": "https://github.com/0ddlyoko/vocaboom-language-packs/releases/download/v1.0.0/vocaboom-fr_fr-small-1.0.0.zip",
+          "archive_size": 42209174,
+          "sha256": "572A6C750E279FC2C2509C1AC7536EEB0ABF18C5661E42E0DBECDC887BF82F40",
+          "description": "Reconnaissance légère et approximative, idéale pour les petits PC.",
+          "hardware": "≈300 Mo de RAM · petits PC et Raspberry Pi",
+          "recommended": true,
+          "model": "vosk-model-small-fr-0.22",
+          "license": "Apache-2.0"
+        }
+      ]
+    }
+  ]
+}
